@@ -335,4 +335,16 @@
     <string name="smooth_volume_warning">Holding Volume will change it smoothly. In return:\n\n• Home takes about a second: the TV\'s own home screen shows first, then Koolest.\n• Remote buttons set to work everywhere only work inside Koolest.\n\nTurn it off again to get instant Home back.</string>
     <string name="smooth_volume_turn_on">Turn on</string>
     <string name="smooth_volume_keep_off">Keep it off</string>
+    <string name="app_name">Home Screen</string>
+    <string name="dream_name">Gallery</string>
+    <string name="media_listener_name">Home Screen: Now playing</string>
+    <string name="home_service_name">Home Screen: Home button</string>
+    <string name="youtube_pick">YouTube recommendations</string>
+    <string name="youtube_home_detail">Open your feed in YouTube</string>
+    <string name="local_version">Version for Shield</string>
+    <string name="appearance_style">Style</string>
+    <string name="style_glass">Liquid Glass</string>
+    <string name="style_graphite">Matte graphite</string>
+    <string name="style_black">Black minimal</string>
+    <string name="style_soft_light">Soft light</string>
 </resources>

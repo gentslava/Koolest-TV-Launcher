@@ -6,4 +6,6 @@
     <item name="railSearch" type="id" />
     <item name="railHome" type="id" />
     <item name="allAppsButton" type="id" />
+    <item name="trackMotion" type="id" />
+    <item name="trackTarget" type="id" />
 </resources>

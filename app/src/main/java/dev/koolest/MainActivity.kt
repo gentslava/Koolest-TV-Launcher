@@ -85,6 +85,24 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
+private enum class AppearanceStyle(
+    val setting: String,
+    val label: Int,
+    val dark: Boolean?,
+    val solidStage: Boolean = false,
+) {
+    GLASS("glass", R.string.style_glass, null),
+    GRAPHITE("graphite", R.string.style_graphite, true),
+    BLACK("black", R.string.style_black, true, solidStage = true),
+    LIGHT("soft_light", R.string.style_soft_light, false, solidStage = true);
+
+    companion object {
+        const val PREF = "appearance_style"
+        fun saved(prefs: SharedPreferences): AppearanceStyle =
+            entries.firstOrNull { it.setting == prefs.getString(PREF, null) } ?: GLASS
+    }
+}
+
 /** Light/dark from the launcher's theme setting; shared with the Gallery screensaver. */
 internal fun prefersDark(prefs: SharedPreferences) = when (prefs.getString("theme", "light")) {
     "dark" -> true
@@ -97,7 +115,7 @@ internal fun prefersDark(prefs: SharedPreferences) = when (prefs.getString("them
  * Gallery screensaver. The default locale follows too: dates (TextClock, the screensaver's) and %d use it.
  */
 internal fun localized(base: Context): Context {
-    val lang = base.getSharedPreferences("home", Context.MODE_PRIVATE).getString("lang", "").orEmpty()
+    val lang = base.getSharedPreferences("home", Context.MODE_PRIVATE).getString("lang", "ru").orEmpty()
     val locale = if (lang.isEmpty()) Resources.getSystem().configuration.locales[0] else Locale.forLanguageTag(lang)
     Locale.setDefault(locale)
     if (lang.isEmpty()) return base
@@ -251,6 +269,7 @@ class MainActivity : Activity() {
     private var editing = false
     private var grabbed: View? = null
     private var holdFired = false
+    private val appearance by lazy { AppearanceStyle.saved(prefs) }
     private var dark = false
     private var fg = Color.BLACK
     private var ground = Color.WHITE
@@ -261,6 +280,13 @@ class MainActivity : Activity() {
 
     private lateinit var rows: LinearLayout // the home rows, top to bottom; see makeRow
     private lateinit var rowStack: View
+    private var verticalScroll: ObjectAnimator? = null
+    private var targetRow: View? = null
+    private var durationScale = 1f
+
+    // Normalize the half-speed duration setting on this Shield for launcher motion only.
+    // Android still applies its own scaling and honors the system's zero-animation setting.
+    private fun motion(ms: Long): Long = if (durationScale in 0.01f..0.99f) (ms / durationScale).toLong() else ms
     private lateinit var appRow: LinearLayout // each row is known by its strip of items
     private lateinit var watchRow: LinearLayout
     private lateinit var consoleRow: LinearLayout
@@ -322,7 +348,7 @@ class MainActivity : Activity() {
         // Some TVs (the TCL) don't take the direction from a language set in-app: give it to the window outright.
         window.decorView.layoutDirection = resources.configuration.layoutDirection
         setContentView(R.layout.activity_main)
-        if (Build.VERSION.SDK_INT >= 29) {
+        if (appearance == AppearanceStyle.GLASS && Build.VERSION.SDK_INT >= 29) {
             // Drawn into its own quarter-size layer, scaled back up smoothly by the glass: the softening. One GPU pass;
             // a blur effect took four or five on the TCL, each a render-target switch its tiled GPU pays dearly for.
             backdrop.live?.setUseCompositingLayer(true, null)
@@ -339,12 +365,12 @@ class MainActivity : Activity() {
         // Its lines never overlap, so a fade can go straight to each line instead of through an offscreen copy.
         findViewById<View>(R.id.shelf).forceHasOverlappingRendering(false)
         // Top to bottom; rows for other apps that publish to the home screen follow Spotify as they're found.
-        watchRow = makeRow(getString(R.string.row_continue))
         appRow = makeRow(getString(R.string.row_apps)).apply { id = R.id.appRow }
+        watchRow = makeRow(getString(R.string.row_continue))
         consoleRow = makeRow(getString(R.string.row_consoles))
         cardRows["watch"] = watchRow
         cardRows["nama"] = makeRow("30nama")
-        cardRows["youtube"] = makeRow("YouTube")
+        cardRows["youtube"] = makeRow(getString(R.string.youtube_pick))
         cardRows["spotify"] = makeRow("Spotify")
         // Room under the last row so it too can scroll up to the top line, like every other row.
         rowStack.post { rows.setPadding(0, 0, 0, rowStack.height) }
@@ -375,7 +401,7 @@ class MainActivity : Activity() {
         // focusing Android's pick (a top button). Start at the rows instead, as on a TV. Posted, so Android still
         // treats that press as just "show focus" (were something focused already, it would also move or click).
         window.decorView.viewTreeObserver.addOnTouchModeChangeListener { touch ->
-            if (!touch && !navigated && settingsScrim.visibility != View.VISIBLE && allApps.visibility != View.VISIBLE) ui.post { firstRowEntry()?.requestFocus() }
+            if (!touch && !navigated && !settingsOpen && allApps.visibility != View.VISIBLE) ui.post { firstRowEntry()?.requestFocus() }
         }
 
         val reopen = prefs.getInt("reopen_row", -1) // a theme or language change rebuilt the screen
@@ -387,9 +413,13 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("setup_shown", true).apply()
             ui.post { openLauncherSettings(focus = HOME_BUTTON_ROW) }
             prefs.edit().putString("seen_version", myVersion()).apply() // nothing is new on a fresh install
-        } else whatsNewOnce()
-        // Started by the Home button service to run a remote button's Koolest action (see onNewIntent).
-        if (intent.getBooleanExtra(RemoteKeys.EXTRA, false)) RemoteKeys.takePending()?.let { ui.post { runKeyAction(it) } }
+        } else if (!opensAllApps(intent)) whatsNewOnce()
+        // Handle external shortcuts on a cold launch as well as when Home is already running.
+        if (opensAllApps(intent)) {
+            ui.post { showAllApps() }
+        } else if (intent.getBooleanExtra(RemoteKeys.EXTRA, false)) {
+            RemoteKeys.takePending()?.let { ui.post { runKeyAction(it) } }
+        }
 
         registerReceiver(packageReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -409,6 +439,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        durationScale = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
         // While Koolest is on screen, the Home button service hands every button to it first: past the service, the
         // TV's own handling (TCL's app and menu keys) would run before Koolest saw an Only-in-Koolest button.
         HomeOverride.inKoolest = keyHook
@@ -433,10 +464,9 @@ class MainActivity : Activity() {
         ui.post(wallpaperTick)
         ui.removeCallbacks(musicTick)
         ui.post(musicTick)
-        if (railOpen) ui.post(snapTick) // the menu's glass, stopped while away
+        if (railOpen && appearance == AppearanceStyle.GLASS && backdrop.live == null) ui.post(snapTick) // the menu's glass, stopped while away
         // Gallery chosen but its paintings missing (updated from a version that bundled them): fetch them.
         if (galleryOn() && photoScreensaver() == null && !paintingsReady(this)) downloadPaintings {}
-        checkUpdate(force = false)
     }
 
     /** Auto theme flips at 7:00 and 19:00 even while the home screen just sits there. */
@@ -454,7 +484,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Only used for the default-home role request")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
-        if (code == ROLE_REQUEST && settingsScrim.visibility == View.VISIBLE) renderSettings(DEFAULT_HOME_ROW)
+        if (code == ROLE_REQUEST && settingsOpen) renderSettings(DEFAULT_HOME_ROW)
     }
 
     override fun onPause() {
@@ -614,7 +644,7 @@ class MainActivity : Activity() {
                     error != null -> Toast.makeText(this, R.string.adb_denied, Toast.LENGTH_LONG).show()
                     else -> Toast.makeText(this, check() ?: getString(R.string.done), Toast.LENGTH_LONG).show()
                 }
-                if (settingsScrim.visibility == View.VISIBLE) renderSettings(row)
+                if (settingsOpen) renderSettings(row)
             }
         }
     }
@@ -686,14 +716,24 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == UPDATE_STATUS) return installStatus(intent)
+        if (opensAllApps(intent)) return showAllApps()
         if (intent.getBooleanExtra(RemoteKeys.EXTRA, false)) return RemoteKeys.takePending()?.let { runKeyAction(it) } ?: Unit
         backToRows()
+    }
+
+    private fun opensAllApps(intent: Intent): Boolean =
+        intent.action == Intent.ACTION_ALL_APPS || intent.component?.className == "dev.koolest.AllApps"
+
+    private fun showAllApps() {
+        if (allApps.visibility == View.VISIBLE) return
+        backToRows()
+        openAllApps()
     }
 
     /** Close whatever is open (editing, settings, All apps) and focus the first row. */
     private fun backToRows() {
         if (editing) endEdit()
-        if (settingsScrim.visibility == View.VISIBLE) closeLauncherSettings()
+        if (settingsOpen) closeLauncherSettings()
         if (allApps.visibility == View.VISIBLE) closeAllApps()
         firstRowEntry()?.requestFocus()
     }
@@ -701,7 +741,7 @@ class MainActivity : Activity() {
     @Deprecated("Home screen: Back only closes overlays")
     override fun onBackPressed() {
         when {
-            settingsScrim.visibility == View.VISIBLE -> pageBack?.invoke() ?: closeLauncherSettings()
+            settingsOpen -> pageBack?.invoke() ?: closeLauncherSettings()
             allApps.visibility == View.VISIBLE -> closeAllApps()
             railOpen -> leaveRail()
             else -> currentFocus?.let(::backFrom)
@@ -723,7 +763,7 @@ class MainActivity : Activity() {
 
     // ---------- theme ----------
 
-    private fun wantDark() = prefersDark(prefs)
+    private fun wantDark() = appearance.dark ?: prefersDark(prefs)
 
     private fun applyTheme() {
         dark = wantDark()
@@ -732,11 +772,32 @@ class MainActivity : Activity() {
         focusFill = if (dark) Color.WHITE else 0xFF16181E.toInt()
         focusInk = if (dark) 0xFF0B0C10.toInt() else Color.WHITE
         cardRest = if (dark) intArrayOf(0xFF161922.toInt(), 0xFF161922.toInt()) else intArrayOf(0xD9EFF0F2.toInt(), 0xD9E4E5E8.toInt())
-        cardLit = intArrayOf(focusFill, focusFill)
         // Must match the colour each wallpaper fades into, or the bottom edge shows a seam
         // (the dark one ends at ~#0F1014, which is 30nama's bg-1). Light is a soft white, not paper white: a white
         // screen glares across a dark living room.
         ground = if (dark) 0xFF0E1016.toInt() else 0xFFE3E4E6.toInt()
+        when (appearance) {
+            AppearanceStyle.GLASS -> Unit
+            AppearanceStyle.GRAPHITE -> {
+                fg = 0xFFF1F3F7.toInt()
+                focusFill = 0xFFA9CEF5.toInt()
+                focusInk = 0xFF141C26.toInt()
+                cardRest = intArrayOf(0xFF222733.toInt(), 0xFF222733.toInt())
+            }
+            AppearanceStyle.BLACK -> {
+                ground = Color.BLACK
+                fg = 0xFFF5F5F5.toInt()
+                cardRest = intArrayOf(0xFF131314.toInt(), 0xFF131314.toInt())
+            }
+            AppearanceStyle.LIGHT -> {
+                ground = 0xFFEDE5D9.toInt()
+                fg = 0xFF292B27.toInt()
+                focusFill = 0xFF34574E.toInt()
+                focusInk = Color.WHITE
+                cardRest = intArrayOf(0xFFF4EEE4.toInt(), 0xFFF4EEE4.toInt())
+            }
+        }
+        cardLit = intArrayOf(focusFill, focusFill)
         // The ground colour is the window's background, not the root's too (one full-screen layer instead of two).
         // Keep the window's: without one, Android composites the screen the slow way and frames drop further.
         window.setBackgroundDrawable(ColorDrawable(ground))
@@ -744,9 +805,11 @@ class MainActivity : Activity() {
         allApps.setBackgroundColor(ground)
         // The top bar's capsule: smoky grey glass with a light hairline edge in dark, frosted white in light.
         backdrop.panes.clear() // the panes are made again below, in this theme
-        findViewById<View>(R.id.topBar).background = glass(dp(22), if (dark) 0x404A4D57 else 0x52FAFAFB, frosted = true)
+        findViewById<View>(R.id.topBar).background = surface(dp(22), if (dark) 0x404A4D57 else 0x52FAFAFB, frosted = true, navigation = true)
         // The hairlines' 20 % is in their colour, not view alpha: alpha on a filled view draws it offscreen every frame.
-        for (id in intArrayOf(R.id.infoDivider, R.id.iconDivider, R.id.npDivider)) findViewById<View>(id).setBackgroundColor((fg and 0xFFFFFF) or 0x33000000)
+        for (id in intArrayOf(R.id.infoDivider, R.id.iconDivider, R.id.npDivider)) {
+            findViewById<View>(id).setBackgroundColor(if (appearance == AppearanceStyle.BLACK) Color.TRANSPARENT else (fg and 0xFFFFFF) or 0x33000000)
+        }
         for (id in intArrayOf(R.id.clock, R.id.date, R.id.wxTemp, R.id.wxDesc, R.id.appsTitle, R.id.allAppsTitle,
             R.id.shelfTitle, R.id.shelfMeta, R.id.shelfPlot, R.id.npTitle, R.id.npArtist, R.id.faDate)) {
             findViewById<TextView>(id).setTextColor(fg)
@@ -764,25 +827,27 @@ class MainActivity : Activity() {
         }
         // The scrims as live gradients were most of the TCL GPU's time per frame (25 ms of it; 8 ms without them).
         // Painted once into a screen-sized picture instead, dithered like the wallpaper fades, which then takes over.
-        val scrim = findViewById<View>(R.id.stageScrim).apply { background = stageScrims(ground) }
-        val scrimGround = ground
-        @Suppress("DEPRECATION")
-        val painted = stageScrims(ground).apply { setDither(true) }
-        io.execute {
-            val m = resources.displayMetrics
-            val bmp = try {
-                Bitmap.createBitmap(m.widthPixels, m.heightPixels, Bitmap.Config.ARGB_8888)
-            } catch (e: OutOfMemoryError) {
-                return@execute // the gradients stay
+        if (appearance != AppearanceStyle.BLACK) {
+            val scrim = findViewById<View>(R.id.stageScrim).apply { background = stageScrims(ground) }
+            val scrimGround = ground
+            @Suppress("DEPRECATION")
+            val painted = stageScrims(ground).apply { setDither(true) }
+            io.execute {
+                val m = resources.displayMetrics
+                val bmp = try {
+                    Bitmap.createBitmap(m.widthPixels, m.heightPixels, Bitmap.Config.ARGB_8888)
+                } catch (e: OutOfMemoryError) {
+                    return@execute // the gradients stay
+                }
+                painted.setBounds(0, 0, bmp.width, bmp.height)
+                painted.draw(Canvas(bmp))
+                ui.post { if (ground == scrimGround) scrim.background = BitmapDrawable(resources, bmp) else bmp.recycle() }
             }
-            painted.setBounds(0, 0, bmp.width, bmp.height)
-            painted.draw(Canvas(bmp))
-            ui.post { if (ground == scrimGround) scrim.background = BitmapDrawable(resources, bmp) else bmp.recycle() }
         }
         // The menu: clear frosted glass (a faint white veil) round the icons at rest; open, a card of the same height,
         // a little denser so the labels read, over the dimmed screen.
-        findViewById<View>(R.id.railRest).background = glass(dp(26), if (dark) 0x1FFFFFFF else 0x3DFAFAFB, frosted = true, inMenu = true)
-        findViewById<View>(R.id.railPanel).background = glass(dp(26), if (dark) 0x8C1C1E24.toInt() else 0x99F7F7F8.toInt(), frosted = true, inMenu = true)
+        findViewById<View>(R.id.railRest).background = surface(dp(26), if (dark) 0x1FFFFFFF else 0x3DFAFAFB, frosted = true, navigation = true, inMenu = true)
+        findViewById<View>(R.id.railPanel).background = surface(dp(26), if (dark) 0x8C1C1E24.toInt() else 0x99F7F7F8.toInt(), frosted = true, navigation = true, inMenu = true)
         // Under an open menu the screen dims, as under an iOS sheet: toward the ground in dark, toward black in light,
         // where fading toward white washed the screen out.
         findViewById<View>(R.id.railDim).setBackgroundColor(if (dark) ground else Color.BLACK)
@@ -790,7 +855,7 @@ class MainActivity : Activity() {
         // light glass visible at all, white on a light screen; in dark the rim does that and a shadow would vanish.
         // Not the menu: its glass is a sibling behind the icons, and elevation would lift it over them.
         for (id in intArrayOf(R.id.topBar, R.id.settingsPanel)) findViewById<View>(id).apply {
-            elevation = if (dark) 0f else dp(10).toFloat()
+            elevation = if (dark) 0f else dp(if (appearance == AppearanceStyle.GLASS) 10 else 4).toFloat()
             if (Build.VERSION.SDK_INT >= 28) {
                 outlineAmbientShadowColor = 0x40000000
                 outlineSpotShadowColor = 0x59000000
@@ -798,16 +863,30 @@ class MainActivity : Activity() {
         }
     }
 
-    /** A rounded Liquid Glass surface for the navigation layer (see [LiquidGlass]); [frosted] shows the screen behind. */
-    private fun glass(radius: Int, fill: Int, frosted: Boolean = false, inMenu: Boolean = false) =
-        LiquidGlass(radius.toFloat(), fill, dark, resources.displayMetrics.density, if (frosted) backdrop else null, inMenu)
+    private fun surface(radius: Int, glassFill: Int, frosted: Boolean = false, navigation: Boolean = false, inMenu: Boolean = false): Drawable {
+        if (appearance == AppearanceStyle.GLASS) {
+            return LiquidGlass(radius.toFloat(), glassFill, dark, resources.displayMetrics.density, if (frosted) backdrop else null, inMenu)
+        }
+        if (navigation && appearance == AppearanceStyle.BLACK) return ColorDrawable(Color.TRANSPARENT)
+        val (fill, edge) = when (appearance) {
+            AppearanceStyle.GRAPHITE -> 0xFF252A34.toInt() to 0xFF3C4656.toInt()
+            AppearanceStyle.BLACK -> 0xFF141416.toInt() to 0xFF323236.toInt()
+            AppearanceStyle.LIGHT -> 0xFFF7F1E7.toInt() to 0xFFD5C9BA.toInt()
+            AppearanceStyle.GLASS -> error("Glass is handled above")
+        }
+        return GradientDrawable().apply {
+            cornerRadius = radius * 0.58f
+            setColor(fill)
+            setStroke(dp(1).coerceAtLeast(1), edge)
+        }
+    }
 
     private val backdrop = Backdrop()
     private var wallpaperBmp: Bitmap? = null
 
     /** Rebuilds what the floating glass shows through it: [picture] (the art or the wallpaper) under the scrims. */
     private fun updateBackdrop(picture: Bitmap?) {
-        if (backdrop.live != null) return // Android 10+ records the real screen every frame instead
+        if (appearance != AppearanceStyle.GLASS || backdrop.live != null) return
         val m = resources.displayMetrics
         val scrims = stageScrims(ground)
         io.execute {
@@ -902,7 +981,7 @@ class MainActivity : Activity() {
     private fun loadWallpaper() {
         val view = findViewById<ImageView>(R.id.wallpaper)
         val choice = currentWallpaper()
-        if (choice.startsWith("plain:")) return view.setImageDrawable(ColorDrawable(ground))
+        if (appearance.solidStage || choice.startsWith("plain:")) return view.setImageDrawable(ColorDrawable(ground))
         val fallback = defaultWallpaper(dark)
         io.execute {
             // OutOfMemoryError isn't an Exception: a photo too big for this TV falls back like a broken one.
@@ -1063,6 +1142,7 @@ class MainActivity : Activity() {
     /** While the home screen shows, a folder wallpaper moves on to its next photo when its time is up. */
     private val wallpaperTick = object : Runnable {
         override fun run() {
+            if (appearance.solidStage) return
             val every = photoEvery() * 60_000L
             if (!currentWallpaper().startsWith("folder:") && currentWallpaper() != UNSPLASH) return
             val wait = prefs.getLong(photoAtKey(), 0) + every - System.currentTimeMillis()
@@ -1209,6 +1289,7 @@ class MainActivity : Activity() {
 
     // ---------- launcher settings panel (top-bar button; the Settings tile is Android's) ----------
 
+    private var settingsOpen = false
     private val settingsScrim by lazy { findViewById<View>(R.id.settingsScrim) }
     private val settingsList by lazy { findViewById<LinearLayout>(R.id.settingsList) }
 
@@ -1219,18 +1300,18 @@ class MainActivity : Activity() {
     }
 
     private fun showPanel() {
-        panelFrom = currentFocus
+        if (!settingsOpen) panelFrom = currentFocus
         // A floating glass card. On Android 12+ the home screen under it is blurred, so the glass is truly frosted
         // and the screen recedes, as iOS does under a sheet; before that, the dimming alone separates them.
-        val frost = Build.VERSION.SDK_INT >= 31
+        val frost = appearance == AppearanceStyle.GLASS && Build.VERSION.SDK_INT >= 31
         val panel = findViewById<View>(R.id.settingsPanel)
-        panel.background = glass(dp(PANEL_RADIUS), if (dark) (if (frost) 0xA61C1E25 else 0xF21C1E25).toInt() else (if (frost) 0xB8F7F7F8 else 0xF5F7F7F8).toInt())
+        panel.background = surface(dp(PANEL_RADIUS), if (dark) (if (frost) 0xA61C1E25 else 0xF21C1E25).toInt() else (if (frost) 0xB8F7F7F8 else 0xF5F7F7F8).toInt())
         findViewById<TextView>(R.id.settingsTitle).setTextColor(fg)
         // One blur on the frame that holds the home screen's layers (and one on All apps): each blurred view is a
         // full-screen offscreen layer composited every frame, and four of them made the TCL drop most frames.
         if (frost) listOf(findViewById<View>(R.id.home), allApps).forEach { it.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(dp(24).toFloat(), dp(24).toFloat(), android.graphics.Shader.TileMode.CLAMP)) }
-        // Grows out of the settings button (top end), as iOS menus open from what you pressed; closing stays
-        // instant, see closeLauncherSettings.
+        settingsScrim.animate().cancel()
+        panel.animate().cancel()
         if (settingsScrim.visibility != View.VISIBLE) {
             settingsScrim.alpha = 0f
             panel.pivotX = if (rtl) 0f else panel.width.toFloat().takeIf { it > 0 } ?: dp(380).toFloat()
@@ -1239,18 +1320,29 @@ class MainActivity : Activity() {
             panel.scaleY = .9f
             panel.alpha = 0f
         }
+        settingsOpen = true
         settingsScrim.visibility = View.VISIBLE
-        settingsScrim.animate().alpha(1f).setDuration(240).setInterpolator(EASE_OUT).start()
-        panel.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(380).setInterpolator(EMPH).start()
+        settingsScrim.animate().alpha(1f).setDuration(motion(205)).setInterpolator(FOCUS_EASE).start()
+        panel.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(motion(285)).setInterpolator(SCROLL_EASE).start()
         homeFocusable(false)
     }
 
     private fun closeLauncherSettings() {
+        if (!settingsOpen) return
+        settingsOpen = false
         pageExit?.invoke()
         pageExit = null
         pageBack = null
-        settingsScrim.visibility = View.GONE // instant: a dozen key paths read "visible" as "open"
-        if (Build.VERSION.SDK_INT >= 31) listOf(findViewById<View>(R.id.home), allApps).forEach { it.setRenderEffect(null) }
+        val panel = findViewById<View>(R.id.settingsPanel)
+        panel.animate().scaleX(.96f).scaleY(.96f).alpha(0f).setDuration(motion(185)).setInterpolator(FOCUS_EASE).start()
+        settingsScrim.animate().alpha(0f).setDuration(motion(185)).setInterpolator(FOCUS_EASE).withEndAction {
+            if (!settingsOpen) {
+                settingsScrim.visibility = View.GONE
+                if (Build.VERSION.SDK_INT >= 31) {
+                    listOf(findViewById<View>(R.id.home), allApps).forEach { it.setRenderEffect(null) }
+                }
+            }
+        }.start()
         homeFocusable(allApps.visibility != View.VISIBLE) // the PIN can open over All apps
         (panelFrom?.takeIf { it.isAttachedToWindow } ?: findViewById(R.id.launcherSettings)).requestFocus()
         panelFrom = null
@@ -1333,12 +1425,7 @@ class MainActivity : Activity() {
             Triple(s(R.string.when_it_starts), "") { openScreensaverSettings() },
             Triple(s(R.string.home_button), toggle(homeServiceOn())) { toggleHomeButton() },
             Triple(s(R.string.default_home), s(if (isDefaultHome()) R.string.yes else R.string.set)) { makeDefaultHome() },
-            Triple(s(R.string.updates), when {
-                updating -> s(R.string.updating)
-                checking && asked -> s(R.string.checking)
-                availableUpdate() != null -> getString(R.string.get_version, availableUpdate())
-                else -> getString(R.string.version_latest, myVersion())
-            }) { availableUpdate()?.let { installUpdate(it) } ?: checkUpdate(force = true) },
+            Triple(s(R.string.version), myVersion()) { about() },
             Triple(s(R.string.pin_lock), toggle(lockOn())) {
                 if (!lockOn()) return@Triple setLock()
                 prefs.edit().remove("lock_pin").apply()
@@ -1370,7 +1457,7 @@ class MainActivity : Activity() {
                 showDates()
                 renderSettings(BAR_DATES_ROW)
             },
-            Triple(s(R.string.language), LANGUAGES[prefs.getString("lang", "")] ?: s(R.string.tv_language)) { pickLanguage() },
+            Triple(s(R.string.language), LANGUAGES[prefs.getString("lang", "ru")] ?: s(R.string.tv_language)) { pickLanguage() },
             Triple(s(R.string.remote_buttons), "") { remoteButtons() },
             Triple(s(R.string.shows_per_app), getString(R.string.n_plain, perApp())) {
                 prefs.edit().putInt("cw_per_app", PER_APP_CHOICES.let { it[(it.indexOf(perApp()) + 1) % it.size] }).apply()
@@ -1378,9 +1465,16 @@ class MainActivity : Activity() {
                 renderSettings(PER_APP_ROW)
             },
             Triple(s(R.string.smooth_volume), toggle(prefs.getBoolean("smooth_volume", false))) { toggleSmoothVolume() },
+            Triple(s(R.string.appearance_style), s(appearance.label)) { pickAppearance() },
         )
         val (name, _, picks) = SETTINGS_GROUPS.first { focus in it.third }
-        showPage(s(name), picks.map { rows[it] }, picks.indexOf(focus), back = { settingsHome(SETTINGS_GROUPS.indexOfFirst { it.first == name }) })
+        val visible = if (name == R.string.look) when (appearance) {
+            AppearanceStyle.GLASS -> picks
+            AppearanceStyle.GRAPHITE -> listOf(APPEARANCE_ROW, LANG_ROW, 3, 4, 5)
+            AppearanceStyle.BLACK, AppearanceStyle.LIGHT -> listOf(APPEARANCE_ROW, LANG_ROW)
+        } else picks
+        showPage(s(name), visible.map { rows[it] }, visible.indexOf(focus).coerceAtLeast(0),
+            back = { settingsHome(SETTINGS_GROUPS.indexOfFirst { it.first == name }) })
     }
 
     /**
@@ -1405,9 +1499,19 @@ class MainActivity : Activity() {
         ), top = warn) { renderSettings(SMOOTH_VOLUME_ROW) }
     }
 
+    private fun pickAppearance() {
+        showPage(getString(R.string.appearance_style), AppearanceStyle.entries.map { choice ->
+            page(getString(choice.label), if (choice == appearance) CHOSEN else "") {
+                if (choice == appearance) return@page renderSettings(APPEARANCE_ROW)
+                prefs.edit().putString(AppearanceStyle.PREF, choice.setting).putInt("reopen_row", APPEARANCE_ROW).apply()
+                recreate()
+            }
+        }, appearance.ordinal) { renderSettings(APPEARANCE_ROW) }
+    }
+
     /** "" follows the TV's language. Any change rebuilds the screen in the new one, like the theme. */
     private fun pickLanguage() {
-        val now = prefs.getString("lang", "")!!
+        val now = prefs.getString("lang", "ru")!!
         val choices = listOf("" to getString(R.string.tv_language)) + LANGUAGES.toList()
         showPage(getString(R.string.language), choices.map { (tag, name) ->
             page(name, if (tag == now) CHOSEN else "") {
@@ -1776,6 +1880,10 @@ class MainActivity : Activity() {
                 apps = list
                 APPS = list
                 renderApps()
+                if (allApps.visibility == View.VISIBLE && allAppsGrid.childCount == 0) {
+                    fillAllApps()
+                    allAppsGrid.getChildAt(0)?.requestFocus()
+                }
             }
         }
     }
@@ -1906,9 +2014,10 @@ class MainActivity : Activity() {
         // Rebuilds can happen in the background (an app or HDMI device added); only take focus if a tile row had it.
         // Or if nothing's been pressed yet: Android's default focus (a top button) isn't where the screen opens.
         val takeFocus = currentFocus == null || currentFocus?.parent === appRow || currentFocus?.parent === consoleRow ||
-            !navigated && settingsScrim.visibility != View.VISIBLE && allApps.visibility != View.VISIBLE
+            !navigated && !settingsOpen && allApps.visibility != View.VISIBLE
         buildRail() // its pinned apps may have just loaded or changed
-        val gap = dp(ITEM_GAP) // as cards: tiles are card-sized, so app rows line up with card rows
+        val appGap = dp(12)
+        val appWidth = ((resources.displayMetrics.widthPixels - dp(140) - appGap * 7) / 8).coerceAtLeast(dp(84))
         val shown = sortedApps().filter { it.pkg !in rowHiddenSet() }
         val off = rowsOff()
         for ((row, list) in listOf(
@@ -1916,9 +2025,11 @@ class MainActivity : Activity() {
             appRow to shown.filter { !it.pkg.startsWith(HDMI) && "apps" !in off },
         )) {
             row.removeAllViews()
+            val gap = if (row === appRow) appGap else dp(ITEM_GAP)
+            val width = if (row === appRow) appWidth else dp(200)
             list.forEachIndexed { i, a ->
-                row.addView(appTile(a, dp(200), labeled = rowNames() == "always").apply { id = View.generateViewId() },
-                    LinearLayout.LayoutParams(dp(200), WRAP_CONTENT).apply { if (i > 0) marginStart = gap })
+                row.addView(appTile(a, width, labeled = rowNames() == "always").apply { id = View.generateViewId() },
+                    LinearLayout.LayoutParams(width, WRAP_CONTENT).apply { if (i > 0) marginStart = gap })
             }
             rowOf(row)!!.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
         }
@@ -2039,24 +2150,21 @@ class MainActivity : Activity() {
         }
         val ring = GradientDrawable().apply {
             cornerRadius = radius + dp(3)
-            setStroke(dp(2), focusFill)
+            setStroke(dp(1).coerceAtLeast(2), focusFill)
             alpha = 0
         }
-        val sheen = Sheen(radius)
-        frame.foreground = android.graphics.drawable.LayerDrawable(arrayOf(android.graphics.drawable.InsetDrawable(ring, -dp(5)), sheen))
-        val sweep = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            startDelay = 120 // once the lift is under way
-            duration = 700
-            interpolator = PathInterpolator(.45f, 0f, .3f, 1f) // even in and out: no long crawl at the end
-            addUpdateListener { sheen.progress = it.animatedValue as Float }
-        }
+        frame.foreground = android.graphics.drawable.InsetDrawable(ring, -dp(4))
         return { focused ->
-            ring.alpha = if (focused) 255 else 0
-            sweep.cancel()
-            sheen.progress = 0f
-            if (focused && android.animation.ValueAnimator.areAnimatorsEnabled()) sweep.start() // not with animations off (reduced motion)
+            if (focused) ring.alpha = 255
+            ObjectAnimator.ofInt(ring, "alpha", if (focused) 255 else 0).apply {
+                setAutoCancel(true)
+                duration = motion(130)
+                interpolator = FOCUS_EASE
+            }.start()
             frame.animate().scaleX(if (focused) lift else 1f).scaleY(if (focused) lift else 1f)
-                .translationZ(if (focused) dp(18).toFloat() else 0f).setDuration(220).setInterpolator(EASE_OUT).start()
+                .translationY(if (focused) -dp(2).toFloat() else 0f)
+                .translationZ(if (focused) dp(10).toFloat() else 0f)
+                .setDuration(motion(if (focused) 245 else 200)).setInterpolator(FOCUS_EASE).start()
         }
     }
 
@@ -2148,7 +2256,7 @@ class MainActivity : Activity() {
             e.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
         remoteKey(e)?.let { return it }
         // The remote's Menu button opens the same menu as holding OK.
-        if (e.keyCode == KeyEvent.KEYCODE_MENU && !editing && settingsScrim.visibility != View.VISIBLE && currentFocus != null) {
+        if (e.keyCode == KeyEvent.KEYCODE_MENU && !editing && !settingsOpen && currentFocus != null) {
             if (e.action == KeyEvent.ACTION_UP) currentFocus?.let { onHold(it) }
             return true
         }
@@ -2165,11 +2273,11 @@ class MainActivity : Activity() {
         }
         // The settings panel is a vertical list: don't let Left/Right leak focus to the home screen behind it.
         // The PIN boxes and the city search box use them themselves.
-        if (settingsScrim.visibility == View.VISIBLE && currentFocus !== pinBox && currentFocus !is EditText &&
+        if (settingsOpen && currentFocus !== pinBox && currentFocus !is EditText &&
             (e.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || e.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
         ) return true
         if (editing && editKey(e, confirm)) return true
-        if (e.action == KeyEvent.ACTION_DOWN && settingsScrim.visibility != View.VISIBLE && allApps.visibility != View.VISIBLE) {
+        if (e.action == KeyEvent.ACTION_DOWN && !settingsOpen && allApps.visibility != View.VISIBLE) {
             if (e.keyCode in EDIT_KEYS) navigated = true
             currentFocus?.let { homeNav(it, e.keyCode) }?.let { it.requestFocus(); return true }
         }
@@ -2283,11 +2391,11 @@ class MainActivity : Activity() {
     private fun runKeyAction(m: KeyMap) {
         when (m.action) {
             RemoteKeys.APP -> apps.firstOrNull { it.pkg == m.arg }?.let { launch(it) }
-            RemoteKeys.MENU -> if (!editing && settingsScrim.visibility != View.VISIBLE) currentFocus?.let { onHold(it) }
-            RemoteKeys.ALL_APPS -> if (allApps.visibility != View.VISIBLE) { backToRows(); openAllApps() }
+            RemoteKeys.MENU -> if (!editing && !settingsOpen) currentFocus?.let { onHold(it) }
+            RemoteKeys.ALL_APPS -> showAllApps()
             RemoteKeys.HOME -> backToRows()
             RemoteKeys.SEARCH -> search()
-            RemoteKeys.SETTINGS -> if (settingsScrim.visibility != View.VISIBLE) unlock { openLauncherSettings() }
+            RemoteKeys.SETTINGS -> if (!settingsOpen) unlock { openLauncherSettings() }
             RemoteKeys.SCREENSAVER -> testScreensaver()
             RemoteKeys.ANDROID_SETTINGS -> unlock { openSettings(Settings.ACTION_SETTINGS) }
         }
@@ -2683,7 +2791,7 @@ class MainActivity : Activity() {
     private fun rowLabel(key: String): String? {
         val row = key.substringBefore('/')
         val name = mapOf("watch" to getString(R.string.row_continue), "apps" to getString(R.string.row_apps), "consoles" to getString(R.string.row_consoles),
-            "nama" to "30nama", "youtube" to "YouTube", "spotify" to "Spotify")[row] ?: apps.firstOrNull { it.pkg == row }?.label ?: return null
+            "nama" to "30nama", "youtube" to getString(R.string.youtube_pick), "spotify" to "Spotify")[row] ?: apps.firstOrNull { it.pkg == row }?.label ?: return null
         return if (key == row) name else name + getString(R.string.sep) + key.substringAfter('/')
     }
 
@@ -2814,7 +2922,7 @@ class MainActivity : Activity() {
 
     private fun openAllApps() {
         val sort = findViewById<LinearLayout>(R.id.allAppsSort)
-        sort.background = glass(dp(18), if (dark) 0x14FFFFFF else 0x14000000) // the segmented control's track
+        sort.background = surface(dp(18), if (dark) 0x14FFFFFF else 0x14000000) // the segmented control's track
         fillSorts(sort)
         fillAllApps()
         allApps.scrollTo(0, 0)
@@ -2822,7 +2930,7 @@ class MainActivity : Activity() {
         allApps.scaleX = 0.97f
         allApps.scaleY = 0.97f
         allApps.visibility = View.VISIBLE
-        allApps.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(340).setInterpolator(EMPH)
+        allApps.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(motion(285)).setInterpolator(SCROLL_EASE)
             .withEndAction { if (allApps.visibility == View.VISIBLE) homeLayers.forEach { it.visibility = View.INVISIBLE } }.start()
         homeFocusable(false)
         allAppsGrid.getChildAt(0)?.requestFocus()
@@ -3079,7 +3187,7 @@ class MainActivity : Activity() {
             ui.post {
                 downloading = false
                 if (ok) then() else Toast.makeText(this, R.string.paintings_failed, Toast.LENGTH_LONG).show()
-                if (settingsScrim.visibility == View.VISIBLE) renderSettings(SCREENSAVER_ROW)
+                if (settingsOpen) renderSettings(SCREENSAVER_ROW)
             }
         }.start()
     }
@@ -3135,7 +3243,7 @@ class MainActivity : Activity() {
                     Toast.makeText(this, if (latest == null) R.string.update_check_failed else R.string.up_to_date, Toast.LENGTH_SHORT).show()
                 }
                 // Only a check asked for from the Updates row redraws it; the daily one mustn't pull focus off another page.
-                if (force && settingsScrim.visibility == View.VISIBLE) renderSettings(UPDATE_ROW)
+                if (force && settingsOpen) renderSettings(UPDATE_ROW)
             }
         }
     }
@@ -3197,7 +3305,7 @@ class MainActivity : Activity() {
                     updating = false
                     Toast.makeText(this, R.string.update_download_failed, Toast.LENGTH_LONG).show()
                 }
-                if (settingsScrim.visibility == View.VISIBLE) renderSettings(UPDATE_ROW)
+                if (settingsOpen) renderSettings(UPDATE_ROW)
             }
         }
     }
@@ -3230,7 +3338,7 @@ class MainActivity : Activity() {
                 UpdateFile.file(this).delete()
                 Toast.makeText(this, R.string.update_install_failed, Toast.LENGTH_LONG).show()
             }
-            if (settingsScrim.visibility == View.VISIBLE) renderSettings(UPDATE_ROW)
+            if (settingsOpen) renderSettings(UPDATE_ROW)
             return
         }
         updating = false
@@ -3243,7 +3351,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this, R.string.update_install_failed, Toast.LENGTH_LONG).show()
             }
         }
-        if (settingsScrim.visibility == View.VISIBLE) renderSettings(UPDATE_ROW)
+        if (settingsOpen) renderSettings(UPDATE_ROW)
     }
 
     // ---------- now playing (top bar) ----------
@@ -3417,7 +3525,7 @@ class MainActivity : Activity() {
             }
             ui.post {
                 // Only if the page is still open: Back may have left it while the search ran.
-                if (settingsScrim.visibility != View.VISIBLE || findViewById<TextView>(R.id.settingsTitle).text.toString() != getString(R.string.weather_location)) return@post
+                if (!settingsOpen || findViewById<TextView>(R.id.settingsTitle).text.toString() != getString(R.string.weather_location)) return@post
                 when {
                     found == null -> pickCity(query, status = getString(R.string.search_failed))
                     found.isEmpty() -> pickCity(query, status = getString(R.string.no_places, query))
@@ -3523,13 +3631,70 @@ class MainActivity : Activity() {
             return split.mapValues { (k, l) -> ((if (k == first) lead else emptyList()) + l).distinctBy { it.intent ?: it.title }.take(20) }
         }
         val installed = apps.map { it.pkg }.toSet()
+        val nativeYouTube = shelfOf("youtube", YOUTUBE)
+        val recommendations = shelves.asSequence()
+            .filter { it.prog.pkg == SMARTTUBE && isRecommendationChannel(channels[it.channel]?.second) }
+            .sortedByDescending { it.weight }
+            .mapNotNull { linkedYouTubeVideo(it.prog) }
+            .distinctBy { it.intent }
+            .take(20)
+            .toList()
+        val youtubeRow = when {
+            YOUTUBE_TV !in installed || nativeYouTube.values.any { it.isNotEmpty() } -> nativeYouTube
+            recommendations.isNotEmpty() -> mapOf("youtube" to recommendations)
+            else -> mapOf("youtube" to listOf(Prog("YouTube", getString(R.string.youtube_home_detail), 0, null, null, YOUTUBE_TV)))
+        }
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            android.util.Log.d("Koolest", "YouTube TV listings: " +
+                "channels=${channels.values.count { it.first == YOUTUBE_TV }}, " +
+                "published=${shelf[YOUTUBE_TV]?.size ?: 0}, " +
+                "visible=${youtubeRow.values.sumOf { it.size }}, mirrored=${recommendations.size}, " +
+                "continue=${watchNext.count { it.second.pkg == YOUTUBE_TV }}")
+        }
         val others = shelf.keys.filterNotNull()
             .filter { it in installed && it !in YOUTUBE && it !in NAMA && it !in SPOTIFY && it !in browsers }
             .sortedByDescending(uses)
         return linkedMapOf(
             "watch" to byAppUse(watching, perApp(), uses) { it.pkg }.take(perApp() * 4), // 5 per app keeps the old 20
         ) + shelfOf("nama", NAMA, watching.filter { it.second.pkg in NAMA }.sortedByDescending { it.first }.map { it.second }) +
-            shelfOf("youtube", YOUTUBE) + shelfOf("spotify", SPOTIFY) + others.flatMap { shelfOf(it, setOf(it)).toList() }
+            youtubeRow + shelfOf("spotify", SPOTIFY) + others.flatMap { shelfOf(it, setOf(it)).toList() }
+    }
+
+    private fun isRecommendationChannel(name: String?): Boolean =
+        name?.lowercase(Locale.ROOT)?.let { it.contains("recommend") || it.contains("рекоменд") } == true
+
+    /** Copy the video metadata exposed to TV Home and create a link targeting only official YouTube. */
+    private fun linkedYouTubeVideo(program: Prog): Prog? {
+        val data = program.intent?.let { raw ->
+            runCatching { Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).data }.getOrNull()
+        }
+        val videoId = videoId(data) ?: program.image?.let { link ->
+            val image = Uri.parse(link)
+            val segments = image.pathSegments
+            segments.getOrNull(1)?.takeIf {
+                image.scheme == "https" && image.host?.endsWith(".ytimg.com") == true &&
+                    segments.firstOrNull() in setOf("vi", "vi_webp") && VIDEO_ID.matches(it)
+            }
+        } ?: return null
+        val uri = Uri.Builder().scheme("https").authority("www.youtube.com").path("/watch")
+            .appendQueryParameter("v", videoId).build()
+        val intent = Intent(Intent.ACTION_VIEW, uri).setPackage(YOUTUBE_TV)
+        return Prog(program.title, program.sub, 0, program.image, intent.toUri(Intent.URI_INTENT_SCHEME), YOUTUBE_TV, program.plot)
+    }
+
+    private fun videoId(uri: Uri?): String? {
+        if (uri == null || !uri.isHierarchical || uri.scheme !in setOf("http", "https")) return null
+        val segments = uri.pathSegments
+        val id = when (uri.host?.lowercase(Locale.ROOT)) {
+            "youtu.be" -> segments.firstOrNull()
+            "www.youtube.com", "youtube.com", "m.youtube.com" -> when (segments.firstOrNull()) {
+                "watch" -> uri.getQueryParameter("v")
+                "shorts", "live", "embed" -> segments.getOrNull(1)
+                else -> null
+            }
+            else -> null
+        }
+        return id?.takeIf(VIDEO_ID::matches)
     }
 
     /** The home row an app's listings go in: 30nama, YouTube and Spotify have their own, other apps' rows are their package. */
@@ -3707,6 +3872,11 @@ class MainActivity : Activity() {
         }
         val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
+            if (p.pkg == YOUTUBE_TV && p.intent == null && p.image == null) {
+                packageManager.getLeanbackLaunchIntentForPackage(YOUTUBE_TV)?.let {
+                    setImageDrawable(try { packageManager.getApplicationBanner(YOUTUBE_TV) } catch (_: Exception) { null })
+                }
+            }
             background = GradientDrawable().apply {
                 cornerRadius = radius
                 setColor(if (dark) 0xFF20242F.toInt() else 0xFFDDE1E5.toInt())
@@ -3812,55 +3982,60 @@ class MainActivity : Activity() {
         if (inRail != railOpen) setRail(inRail)
         val row = rowOf(v)
         if (row != null) {
-            // Moving to another row: the one left slides back to its start, where focus will land on return.
-            rowOf(lastRowItem)?.takeIf { it !== row }?.let { left ->
-                val track = (left as ViewGroup).getChildAt(1) as ViewGroup
-                ObjectAnimator.ofInt(track, "scrollX", if (rtl) trackEnd(track) else 0).apply {
-                    setAutoCancel(true)
-                    duration = 320
-                    interpolator = EMPH
-                }.start()
-            }
             lastRowItem = v
-            rowStack.post { // posted: a row just shown has no position yet
+            rowStack.post {
+                if (currentFocus !== v || !v!!.isAttachedToWindow) return@post
                 glideRows(row)
-                glideStrip(v!!)
+                glideStrip(v)
                 val item = itemOf(v)
                 (item.parent as? ViewGroup)?.let { loadNear(it, it.indexOfChild(item)) }
             }
         }
-        if (!inRail) focusShelf(v.takeIf { row != null }) // the billboard stays up behind the open menu
+        if (!inRail) focusShelf(v.takeIf { row != null })
     }
 
     private fun glideRows(row: View) {
-        ObjectAnimator.ofInt(rowStack, "scrollY", row.top).apply {
-            setAutoCancel(true)
-            duration = 420
-            interpolator = EMPH
-        }.start()
+        if (targetRow === row && (verticalScroll?.isRunning == true || rowStack.scrollY == row.top)) return
+        targetRow = row
+        verticalScroll?.cancel()
+        if (rowStack.scrollY != row.top) {
+            verticalScroll = ObjectAnimator.ofInt(rowStack, "scrollY", row.top).apply {
+                duration = motion(315)
+                interpolator = SCROLL_EASE
+                start()
+            }
+        }
         for (r in kids(rows)) {
             val a = if (r.top < row.top) 0f else 1f
-            if (r.alpha != a) r.animate().alpha(a).setDuration(240).withLayer().start()
+            r.animate().alpha(a).setDuration(motion(210)).setInterpolator(SCROLL_EASE).start()
             (r as ViewGroup).getChildAt(0).alpha = if (r === row) 1f else 0.72f
         }
     }
 
-    /** A track's largest scroll: its far end, or its start right to left, where tracks begin scrolled all the way. */
-    private fun trackEnd(track: ViewGroup) =
-        (track.getChildAt(0).width - (track.width - track.paddingLeft - track.paddingRight)).coerceAtLeast(0)
-
-    /** Slides [v]'s track so its item sits at the content edge (clamped at the track's end). */
+    /** The focused card moves inside the visible row before the row itself needs to pan. */
     private fun glideStrip(v: View) {
         val item = itemOf(v)
-        val strip = item.parent as View
+        val strip = item.parent as ViewGroup
         val track = strip.parent as ViewGroup
-        // Right to left the edge is the item's right side, 92 in from the screen's right.
-        val to = if (rtl) strip.left + item.right + strip.paddingRight + track.paddingRight - track.width else item.left - strip.paddingLeft
-        ObjectAnimator.ofInt(track, "scrollX", to.coerceIn(0, trackEnd(track))).apply {
-            setAutoCancel(true)
-            duration = 320
-            interpolator = EMPH
-        }.start()
+        val viewport = track.width - track.paddingLeft - track.paddingRight
+        if (viewport <= 0) return
+        val lead = item.left + strip.left - track.paddingLeft
+        val tail = item.right + strip.left - track.paddingLeft
+        val leftLimit = (tail - viewport + dp(12)).coerceAtMost(lead)
+        val rightLimit = lead - dp(8)
+        val end = (strip.width - viewport).coerceAtLeast(0)
+        val to = track.scrollX.coerceIn(minOf(leftLimit, rightLimit), rightLimit).coerceIn(0, end)
+        val previous = track.getTag(R.id.trackMotion) as? ObjectAnimator
+        if (previous?.isRunning == true && track.getTag(R.id.trackTarget) == to) return
+        previous?.cancel()
+        if (track.scrollX == to) return
+        track.setTag(R.id.trackTarget, to)
+        val move = ObjectAnimator.ofInt(track, "scrollX", to).apply {
+            duration = motion(290)
+            interpolator = SCROLL_EASE
+        }
+        track.setTag(R.id.trackMotion, move)
+        move.start()
     }
 
     /**
@@ -3978,8 +4153,9 @@ class MainActivity : Activity() {
         // Before Android 10 (no live backdrop): the screen behind keeps moving while the menu is open (rows glide back
         // on Home, art cross-fades), so the glass retakes its view 5 times a second until the menu closes.
         ui.removeCallbacks(snapTick)
-        backdrop.snapshot = if (open && backdrop.live == null) homeSnapshot() else null
-        if (open && backdrop.live == null) ui.postDelayed(snapTick, 200)
+        val snapshot = open && appearance == AppearanceStyle.GLASS && backdrop.live == null
+        backdrop.snapshot = if (snapshot) homeSnapshot() else null
+        if (snapshot) ui.postDelayed(snapTick, 200)
         findViewById<View>(R.id.railPanel).animate().alpha(t).setDuration(240).setInterpolator(EASE_OUT).setUpdateListener(onUiThread).start() // its glass is recorded only while it shows
         findViewById<View>(R.id.railRest).animate().alpha(1 - t).setDuration(240).setInterpolator(EASE_OUT).setUpdateListener(onUiThread).start() // else it shows through the card
         val dim = findViewById<View>(R.id.railDim)
@@ -4090,6 +4266,7 @@ class MainActivity : Activity() {
         Toast.makeText(this, R.string.no_search, Toast.LENGTH_SHORT).show()
     }
     private val shelfTick = Runnable {
+        if (appearance == AppearanceStyle.BLACK) return@Runnable
         val v = shelfFor
         val uri = (v?.getTag(R.id.watchRow) as? Prog)?.image
         // A screen-size copy of the picture when we have one; else the card's own while that one loads.
@@ -4139,24 +4316,26 @@ class MainActivity : Activity() {
         val p = v?.getTag(R.id.watchRow) as? Prog
         val title = p?.title ?: v?.contentDescription?.toString()?.takeIf { rowNames() != "never" }
         if (title == null || editing) {
-            shelf.animate().alpha(0f).setDuration(160).setInterpolator(EASE_OUT).setUpdateListener(onUiThread).start()
+            shelf.animate().alpha(0f).setDuration(motion(165)).setInterpolator(FOCUS_EASE).setUpdateListener(onUiThread).start()
         } else {
-            val header = ((rowOf(v) as ViewGroup).getChildAt(0) as TextView).text.toString()
-            val source = p?.pkg?.let { pkg -> apps.firstOrNull { it.pkg == pkg }?.label }?.takeIf { it != header.substringBefore(getString(R.string.sep)) } // "YouTube · Trending" names it
-            findViewById<TextView>(R.id.shelfEyebrow).text = listOfNotNull(header, source).joinToString(getString(R.string.sep))
+            findViewById<TextView>(R.id.shelfEyebrow).visibility = View.GONE
             findViewById<TextView>(R.id.shelfTitle).text = title
             findViewById<TextView>(R.id.shelfMeta).text = p?.sub.orEmpty()
             findViewById<TextView>(R.id.shelfPlot).apply {
                 text = p?.plot.orEmpty()
                 visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
             }
-            shelf.alpha = 0f
-            shelf.translationY = dp(10).toFloat()
-            shelf.animate().alpha(1f).translationY(0f).setDuration(320).setInterpolator(EMPH).setUpdateListener(onUiThread).start()
+            val appearing = shelf.alpha < 0.08f
+            shelf.animate().cancel()
+            if (appearing) shelf.translationY = dp(8).toFloat()
+            shelf.animate().alpha(1f).translationY(0f).setDuration(motion(235))
+                .setInterpolator(FOCUS_EASE).setUpdateListener(onUiThread).start()
         }
         // The art waits for focus to settle, so moving along a row doesn't flash every poster. A card whose picture
         // is still on its way keeps the current art up until it arrives; only items without art (apps) clear it.
-        if (p != null) ui.postDelayed(shelfTick, 280) else showArt(null)
+        if (appearance != AppearanceStyle.BLACK) {
+            if (p != null) ui.postDelayed(shelfTick, 110) else showArt(null)
+        }
     }
 
     /** Cross-fades the billboard art to [art] (no dip to the wallpaper between cards); [swap] sharpens the same picture in place. */
@@ -4165,7 +4344,7 @@ class MainActivity : Activity() {
         updateBackdrop(art ?: wallpaperBmp)
         if (art == null) {
             wallpaper.visibility = View.VISIBLE
-            return run { hero.animate().alpha(0f).setDuration(420).setInterpolator(EASE_OUT).setUpdateListener(onUiThread).start() }
+            return run { hero.animate().alpha(0f).setDuration(motion(260)).setInterpolator(SCROLL_EASE).setUpdateListener(onUiThread).start() }
         }
         val now = (hero.drawable as? android.graphics.drawable.TransitionDrawable)?.getDrawable(1) ?: hero.drawable
         // Same picture already set (e.g. back on the first card after an app tile faded the art out): keep it, but
@@ -4176,14 +4355,15 @@ class MainActivity : Activity() {
                 hero.setImageDrawable(next)
             } else {
                 hero.setImageDrawable(android.graphics.drawable.TransitionDrawable(arrayOf(now, next)).apply {
-                    isCrossFadeEnabled = true
-                    startTransition(360)
+                    // Keep the preceding image opaque while its replacement comes in.
+                    isCrossFadeEnabled = false
+                    startTransition(250)
                 })
             }
         }
         hero.animate().cancel()
         // Once the art is fully up it hides the wallpaper completely: stop drawing the wallpaper under it.
-        if (hero.alpha < 1f) hero.animate().alpha(1f).setDuration(480).setInterpolator(EASE_OUT).setUpdateListener(onUiThread)
+        if (hero.alpha < 1f) hero.animate().alpha(1f).setDuration(motion(280)).setInterpolator(SCROLL_EASE).setUpdateListener(onUiThread)
             .withEndAction { if (hero.alpha == 1f) wallpaper.visibility = View.INVISIBLE }.start()
         else wallpaper.visibility = View.INVISIBLE
     }
@@ -4201,10 +4381,19 @@ class MainActivity : Activity() {
 
     private fun open(p: Prog) {
         prefs.edit().putLong("t_${p.pkg}", System.currentTimeMillis()).putInt("n_${p.pkg}", prefs.getInt("n_${p.pkg}", 0) + 1).apply()
-        val card = try {
-            Intent.parseUri(p.intent, Intent.URI_INTENT_SCHEME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        } catch (e: Exception) {
-            null
+        val card = p.intent?.let {
+            try {
+                Intent.parseUri(it, Intent.URI_INTENT_SCHEME).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (p.pkg == YOUTUBE_TV) {
+                        if (component?.packageName != YOUTUBE_TV) component = null
+                        selector = null
+                        setPackage(YOUTUBE_TV)
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
         }
         if (card == null || !tryStart(card, zoomFromFocus())) {
             p.pkg?.let { packageManager.getLeanbackLaunchIntentForPackage(it) ?: packageManager.getLaunchIntentForPackage(it) }
@@ -4345,7 +4534,7 @@ class MainActivity : Activity() {
         const val CITY_ROW = 14 // positions in the settings list (see renderSettings), not where they show
         /** Settings groups: name, a hint of what's in it, and its settings (positions in renderSettings' list) in show order. */
         val SETTINGS_GROUPS = listOf(
-            Triple(R.string.look, R.string.look_hint, listOf(LANG_ROW, 1, 2, 3, 4, 5)),
+            Triple(R.string.look, R.string.look_hint, listOf(APPEARANCE_ROW, LANG_ROW, 1, 2, 3, 4, 5)),
             Triple(R.string.home_screen, R.string.home_screen_hint, listOf(ROWS_ROW, 0, 22, HOME_MUSIC_ROW, BAR_DATES_ROW, 6, 7, 8, 9)),
             Triple(R.string.row_continue, R.string.continue_hint, listOf(PER_APP_ROW, 11, 10)),
             Triple(R.string.weather, R.string.weather_hint, listOf(12, 13, 14)),
@@ -4359,9 +4548,10 @@ class MainActivity : Activity() {
         const val REMOTE_ROW = 33
         const val PER_APP_ROW = 34
         const val SMOOTH_VOLUME_ROW = 35
+        const val APPEARANCE_ROW = 36
         const val ABOUT_ROW = 100 // never an index into renderSettings' list: settingsHome opens about() instead
         /** Each language by its own name; "" (the TV's language) is added in front where they're listed. */
-        val LANGUAGES = linkedMapOf("en" to "English", "fr" to "Français", "fa" to "فارسی")
+        val LANGUAGES = linkedMapOf("ru" to "Русский", "en" to "English", "fr" to "Français", "fa" to "فارسی")
         const val ADB_SETUP_ROW = 24
         const val ONLY_LAUNCHER_ROW = 25
         const val DATES_ROW = 26
@@ -4382,7 +4572,7 @@ class MainActivity : Activity() {
         val SETTING_ICONS = mapOf(
             R.string.look to R.drawable.ic_s_palette, R.string.home_screen to R.drawable.rail_home, R.string.row_continue to R.drawable.ic_s_history,
             R.string.weather to R.drawable.ic_s_sunny, R.string.screensaver to R.drawable.ic_s_image, R.string.this_tv to R.drawable.ic_s_tv,
-            R.string.language to R.drawable.ic_s_text,
+            R.string.language to R.drawable.ic_s_text, R.string.appearance_style to R.drawable.ic_s_palette,
             R.string.theme to R.drawable.ic_s_theme, R.string.light_wallpaper to R.drawable.ic_s_image, R.string.dark_wallpaper to R.drawable.ic_s_image,
             R.string.soften_photos to R.drawable.ic_s_gradient, R.string.photo_changes to R.drawable.ic_s_timer, R.string.rows to R.drawable.ic_s_rows,
             R.string.rearrange_apps to R.drawable.ic_s_move, R.string.menu_apps to R.drawable.ic_s_menu, R.string.app_order to R.drawable.ic_s_sort,
@@ -4420,7 +4610,10 @@ class MainActivity : Activity() {
         const val FOCUS_ROOM = 14 // dp round a row's items for the focused one's lift and ring (11 dp)
         const val EAGER_POSTERS = 6 // card pictures loaded per row up front (a screenful); the rest as focus nears
         // Apps with their own home rows (what they publish to the TV home screen).
-        val YOUTUBE = setOf("com.google.android.youtube.tv", "io.gh.reisxd.tizentube.cobalt")
+        const val YOUTUBE_TV = "com.google.android.youtube.tv"
+        const val SMARTTUBE = "org.smarttube.stable"
+        val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
+        val YOUTUBE = setOf(YOUTUBE_TV)
         val NAMA = setOf("com.nama30.tv", "com.tv30namarn")
         val SPOTIFY = setOf("com.spotify.tv.android")
         val READ_PHOTOS = if (Build.VERSION.SDK_INT >= 33) "android.permission.READ_MEDIA_IMAGES" else "android.permission.READ_EXTERNAL_STORAGE"
@@ -4457,6 +4650,8 @@ class MainActivity : Activity() {
         )
         val GREYSCALE = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
         // 30nama motion curves: EASE_OUT for focus and small moves, EMPH for big travel (screens, panels, the shelf).
+        val FOCUS_EASE = PathInterpolator(.21f, .67f, .25f, 1f)
+        val SCROLL_EASE = PathInterpolator(.22f, .68f, .28f, 1f)
         val EASE_OUT = PathInterpolator(.2f, .8f, .2f, 1f)
         val EMPH = PathInterpolator(.16f, 1f, .3f, 1f)
         @Volatile var APPS: List<App>? = null

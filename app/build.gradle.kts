@@ -10,11 +10,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.koolest"
+        applicationId = "dev.koolest.shield"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "2.7.0"
+        versionCode = 19
+        versionName = "2.7.0-shield.3"
     }
 
     // Release key lives outside the repo; keystore.properties (git-ignored) points at it. Without that file
@@ -22,6 +22,9 @@ android {
     val keys = rootProject.file("keystore.properties").takeIf { it.exists() }
         ?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
     signingConfigs {
+        rootProject.file("shield.keystore").takeIf { it.isFile }?.let {
+            getByName("debug").storeFile = it
+        }
         if (keys != null) create("release") {
             storeFile = file(keys.getProperty("storeFile"))
             storePassword = keys.getProperty("storePassword")
