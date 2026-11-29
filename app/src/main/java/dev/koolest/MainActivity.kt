@@ -305,8 +305,10 @@ class MainActivity : Activity() {
     private var lastRowItem: View? = null // where focus last was in the rows: the menu and top bar return to it
     private var lastTop: View? = null // last focused top-end button
     private var railKey: String? = null // the pinned apps the menu was built with
-    private lateinit var allApps: View
+    private lateinit var allApps: ViewGroup
     private lateinit var allAppsGrid: GridLayout
+    private var allAppsOpen = false
+    private var allAppsFrom: View? = null
     private lateinit var wifi: ImageView
 
     private val packageReceiver = object : BroadcastReceiver() {
@@ -401,7 +403,7 @@ class MainActivity : Activity() {
         // focusing Android's pick (a top button). Start at the rows instead, as on a TV. Posted, so Android still
         // treats that press as just "show focus" (were something focused already, it would also move or click).
         window.decorView.viewTreeObserver.addOnTouchModeChangeListener { touch ->
-            if (!touch && !navigated && !settingsOpen && allApps.visibility != View.VISIBLE) ui.post { firstRowEntry()?.requestFocus() }
+            if (!touch && !navigated && !settingsOpen && !allAppsOpen) ui.post { firstRowEntry()?.requestFocus() }
         }
 
         val reopen = prefs.getInt("reopen_row", -1) // a theme or language change rebuilt the screen
@@ -725,8 +727,9 @@ class MainActivity : Activity() {
         intent.action == Intent.ACTION_ALL_APPS || intent.component?.className == "dev.koolest.AllApps"
 
     private fun showAllApps() {
-        if (allApps.visibility == View.VISIBLE) return
-        backToRows()
+        if (allAppsOpen) return
+        if (editing) endEdit()
+        if (settingsOpen) closeLauncherSettings()
         openAllApps()
     }
 
@@ -734,7 +737,7 @@ class MainActivity : Activity() {
     private fun backToRows() {
         if (editing) endEdit()
         if (settingsOpen) closeLauncherSettings()
-        if (allApps.visibility == View.VISIBLE) closeAllApps()
+        if (allAppsOpen) closeAllApps()
         firstRowEntry()?.requestFocus()
     }
 
@@ -742,7 +745,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             settingsOpen -> pageBack?.invoke() ?: closeLauncherSettings()
-            allApps.visibility == View.VISIBLE -> closeAllApps()
+            allAppsOpen -> closeAllApps()
             railOpen -> leaveRail()
             else -> currentFocus?.let(::backFrom)
         }
@@ -1343,7 +1346,7 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
-        homeFocusable(allApps.visibility != View.VISIBLE) // the PIN can open over All apps
+        homeFocusable(!allAppsOpen) // the PIN can open over All apps
         (panelFrom?.takeIf { it.isAttachedToWindow } ?: findViewById(R.id.launcherSettings)).requestFocus()
         panelFrom = null
     }
@@ -1880,7 +1883,7 @@ class MainActivity : Activity() {
                 apps = list
                 APPS = list
                 renderApps()
-                if (allApps.visibility == View.VISIBLE && allAppsGrid.childCount == 0) {
+                if (allAppsOpen && allAppsGrid.childCount == 0) {
                     fillAllApps()
                     allAppsGrid.getChildAt(0)?.requestFocus()
                 }
@@ -2014,7 +2017,7 @@ class MainActivity : Activity() {
         // Rebuilds can happen in the background (an app or HDMI device added); only take focus if a tile row had it.
         // Or if nothing's been pressed yet: Android's default focus (a top button) isn't where the screen opens.
         val takeFocus = currentFocus == null || currentFocus?.parent === appRow || currentFocus?.parent === consoleRow ||
-            !navigated && !settingsOpen && allApps.visibility != View.VISIBLE
+            !navigated && !settingsOpen && !allAppsOpen
         buildRail() // its pinned apps may have just loaded or changed
         val appGap = dp(12)
         val appWidth = ((resources.displayMetrics.widthPixels - dp(140) - appGap * 7) / 8).coerceAtLeast(dp(84))
@@ -2277,7 +2280,7 @@ class MainActivity : Activity() {
             (e.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || e.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
         ) return true
         if (editing && editKey(e, confirm)) return true
-        if (e.action == KeyEvent.ACTION_DOWN && !settingsOpen && allApps.visibility != View.VISIBLE) {
+        if (e.action == KeyEvent.ACTION_DOWN && !settingsOpen && !allAppsOpen) {
             if (e.keyCode in EDIT_KEYS) navigated = true
             currentFocus?.let { homeNav(it, e.keyCode) }?.let { it.requestFocus(); return true }
         }
@@ -2609,7 +2612,7 @@ class MainActivity : Activity() {
     private fun onHold(v: View) {
         val tag = v.tag as? String
         when {
-            allApps.visibility == View.VISIBLE && tag != null -> gridMenu(v, tag)
+            allAppsOpen && tag != null -> gridMenu(v, tag)
             v.parent === appRow || v.parent === consoleRow -> appMenu(v)
             v.getTag(R.id.watchRow) is Prog -> watchMenu(v, v.getTag(R.id.watchRow) as Prog)
         }
@@ -2645,6 +2648,7 @@ class MainActivity : Activity() {
             getString(R.string.first_in_row) to {
                 prefs.edit().putStringSet("row_hidden", rowHiddenSet() - pkg).apply()
                 saveOrder(listOf(pkg) + sortedApps().map { it.pkg }.filter { it != pkg })
+                renderApps()
                 closeAllApps()
                 appRow.getChildAt(0)?.requestFocus() // show the app just pinned
                 Unit
@@ -2921,17 +2925,24 @@ class MainActivity : Activity() {
     // ---------- all apps ----------
 
     private fun openAllApps() {
+        if (allAppsOpen) return
+        allAppsFrom = currentFocus
+        allAppsOpen = true
+        allApps.animate().cancel()
+        allApps.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         val sort = findViewById<LinearLayout>(R.id.allAppsSort)
         sort.background = surface(dp(18), if (dark) 0x14FFFFFF else 0x14000000) // the segmented control's track
         fillSorts(sort)
         fillAllApps()
         allApps.scrollTo(0, 0)
-        allApps.alpha = 0f
-        allApps.scaleX = 0.97f
-        allApps.scaleY = 0.97f
-        allApps.visibility = View.VISIBLE
+        if (allApps.visibility != View.VISIBLE) {
+            allApps.alpha = 0f
+            allApps.scaleX = 0.97f
+            allApps.scaleY = 0.97f
+            allApps.visibility = View.VISIBLE
+        }
         allApps.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(motion(285)).setInterpolator(SCROLL_EASE)
-            .withEndAction { if (allApps.visibility == View.VISIBLE) homeLayers.forEach { it.visibility = View.INVISIBLE } }.start()
+            .withEndAction { if (allAppsOpen) homeLayers.forEach { it.visibility = View.INVISIBLE } }.start()
         homeFocusable(false)
         allAppsGrid.getChildAt(0)?.requestFocus()
     }
@@ -3009,12 +3020,27 @@ class MainActivity : Activity() {
         }
     }
     private fun closeAllApps() {
-        allApps.visibility = View.GONE // instant, like the settings panel: key handling reads "visible" as "open"
+        if (!allAppsOpen) return
+        allAppsOpen = false
+        allApps.animate().cancel()
+        val from = allAppsFrom
+        allAppsFrom = null
+
         homeLayers.forEach { it.visibility = View.VISIBLE }
-        if (hero.alpha == 1f && hero.drawable != null) findViewById<View>(R.id.wallpaper).visibility = View.INVISIBLE // under the art, see showArt
+        if (hero.alpha == 1f && hero.drawable != null) {
+            findViewById<View>(R.id.wallpaper).visibility = View.INVISIBLE
+        }
+        allApps.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         homeFocusable(true)
-        renderApps()
-        findViewById<View>(R.id.allAppsButton).requestFocus() // back where it was opened from
+        val target = from?.takeIf { it.isAttachedToWindow && it.isShown }
+            ?: from?.tag?.let { tag -> kids(appRow).firstOrNull { it.tag == tag } }
+            ?: firstRowEntry()
+            ?: findViewById(R.id.railHome)
+        target?.requestFocus()
+        allApps.animate().alpha(0f).scaleX(0.97f).scaleY(0.97f)
+            .setDuration(motion(235)).setInterpolator(FOCUS_EASE)
+            .withEndAction { if (!allAppsOpen) allApps.visibility = View.GONE }
+            .start()
     }
 
     // ---------- screensaver ----------
