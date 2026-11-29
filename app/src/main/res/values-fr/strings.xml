@@ -340,4 +340,6 @@
     <string name="style_graphite">Graphite mat</string>
     <string name="style_black">Noir minimal</string>
     <string name="style_soft_light">Clair doux</string>
+    <string name="all_apps_visibility">Applications visibles dans la liste</string>
+    <string name="hide_from_all_apps">Masquer de la liste</string>
 </resources>

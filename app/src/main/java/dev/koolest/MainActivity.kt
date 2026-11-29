@@ -1469,6 +1469,7 @@ class MainActivity : Activity() {
             },
             Triple(s(R.string.smooth_volume), toggle(prefs.getBoolean("smooth_volume", false))) { toggleSmoothVolume() },
             Triple(s(R.string.appearance_style), s(appearance.label)) { pickAppearance() },
+            Triple(s(R.string.all_apps_visibility), s(R.string.set_up)) { pickAllAppsVisibility() },
         )
         val (name, _, picks) = SETTINGS_GROUPS.first { focus in it.third }
         val visible = if (name == R.string.look) when (appearance) {
@@ -1885,7 +1886,7 @@ class MainActivity : Activity() {
                 renderApps()
                 if (allAppsOpen && allAppsGrid.childCount == 0) {
                     fillAllApps()
-                    allAppsGrid.getChildAt(0)?.requestFocus()
+                    focusAllApps()
                 }
             }
         }
@@ -2645,6 +2646,13 @@ class MainActivity : Activity() {
             getString(R.string.unlock_to_edit) to { unlock { v.requestFocus(); gridMenu(v, pkg) } },
         ))
         holdMenu(v, listOfNotNull(
+            getString(R.string.hide_from_all_apps) to {
+                val at = allAppsGrid.indexOfChild(v)
+                prefs.edit().putStringSet(ALL_APPS_HIDDEN, hiddenGridApps() + pkg).apply()
+                fillAllApps()
+                focusAllApps(at)
+                Unit
+            },
             getString(R.string.first_in_row) to {
                 prefs.edit().putStringSet("row_hidden", rowHiddenSet() - pkg).apply()
                 saveOrder(listOf(pkg) + sortedApps().map { it.pkg }.filter { it != pkg })
@@ -2944,7 +2952,7 @@ class MainActivity : Activity() {
         allApps.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(motion(285)).setInterpolator(SCROLL_EASE)
             .withEndAction { if (allAppsOpen) homeLayers.forEach { it.visibility = View.INVISIBLE } }.start()
         homeFocusable(false)
-        allAppsGrid.getChildAt(0)?.requestFocus()
+        focusAllApps()
     }
 
     /** The grid, five card-size tiles across with names, in the chosen order. */
@@ -2952,7 +2960,8 @@ class MainActivity : Activity() {
         allAppsGrid.removeAllViews()
         val gap = dp(16)
         val width = (resources.displayMetrics.widthPixels - dp(96) - gap * 4) / 5
-        for (a in allAppsSorted()) {
+        val hidden = hiddenGridApps()
+        for (a in allAppsSorted().filterNot { it.pkg in hidden }) {
             val t = appTile(a, width) // holding OK here pins it to the row (see onHold)
             allAppsGrid.addView(t, GridLayout.LayoutParams().apply {
                 this.width = width
@@ -2961,6 +2970,22 @@ class MainActivity : Activity() {
                 bottomMargin = gap
             })
         }
+    }
+
+    private fun hiddenGridApps() = prefs.getStringSet(ALL_APPS_HIDDEN, emptySet())!!
+
+    private fun pickAllAppsVisibility() {
+        val items = apps.sortedBy { it.label.lowercase() }.map { it.label to it.pkg }
+        toggles(getString(R.string.all_apps_visibility), items, ALL_APPS_HIDDEN,
+            getString(R.string.shown), getString(R.string.hidden)) {
+            if (allAppsOpen) fillAllApps()
+            renderSettings(ALL_APPS_VISIBILITY_ROW)
+        }
+    }
+
+    private fun focusAllApps(index: Int = 0) {
+        val tile = allAppsGrid.getChildAt(index.coerceAtLeast(0).coerceAtMost(allAppsGrid.childCount - 1))
+        (tile ?: findViewById<ViewGroup>(R.id.allAppsSort).getChildAt(0))?.requestFocus()
     }
 
     private fun allSort() = prefs.getString("all_sort", "home")!!
@@ -4561,7 +4586,7 @@ class MainActivity : Activity() {
         /** Settings groups: name, a hint of what's in it, and its settings (positions in renderSettings' list) in show order. */
         val SETTINGS_GROUPS = listOf(
             Triple(R.string.look, R.string.look_hint, listOf(APPEARANCE_ROW, LANG_ROW, 1, 2, 3, 4, 5)),
-            Triple(R.string.home_screen, R.string.home_screen_hint, listOf(ROWS_ROW, 0, 22, HOME_MUSIC_ROW, BAR_DATES_ROW, 6, 7, 8, 9)),
+            Triple(R.string.home_screen, R.string.home_screen_hint, listOf(ROWS_ROW, 0, 22, HOME_MUSIC_ROW, BAR_DATES_ROW, 6, 7, 8, 9, ALL_APPS_VISIBILITY_ROW)),
             Triple(R.string.row_continue, R.string.continue_hint, listOf(PER_APP_ROW, 11, 10)),
             Triple(R.string.weather, R.string.weather_hint, listOf(12, 13, 14)),
             Triple(R.string.screensaver, R.string.screensaver_hint, listOf(15, DATES_ROW, MUSIC_ROW, 16, START_ROW, SLEEP_ROW, 17)),
@@ -4575,6 +4600,8 @@ class MainActivity : Activity() {
         const val PER_APP_ROW = 34
         const val SMOOTH_VOLUME_ROW = 35
         const val APPEARANCE_ROW = 36
+        const val ALL_APPS_VISIBILITY_ROW = 37
+        const val ALL_APPS_HIDDEN = "all_apps_hidden"
         const val ABOUT_ROW = 100 // never an index into renderSettings' list: settingsHome opens about() instead
         /** Each language by its own name; "" (the TV's language) is added in front where they're listed. */
         val LANGUAGES = linkedMapOf("ru" to "Русский", "en" to "English", "fr" to "Français", "fa" to "فارسی")
@@ -4602,6 +4629,7 @@ class MainActivity : Activity() {
             R.string.theme to R.drawable.ic_s_theme, R.string.light_wallpaper to R.drawable.ic_s_image, R.string.dark_wallpaper to R.drawable.ic_s_image,
             R.string.soften_photos to R.drawable.ic_s_gradient, R.string.photo_changes to R.drawable.ic_s_timer, R.string.rows to R.drawable.ic_s_rows,
             R.string.rearrange_apps to R.drawable.ic_s_move, R.string.menu_apps to R.drawable.ic_s_menu, R.string.app_order to R.drawable.ic_s_sort,
+            R.string.all_apps_visibility to R.drawable.ic_s_eye,
             R.string.apps_shown to R.drawable.ic_s_eye, R.string.app_names to R.drawable.ic_s_text, R.string.logo_colours to R.drawable.ic_s_palette,
             R.string.hidden_shows to R.drawable.ic_s_eye, R.string.shows_per_app to R.drawable.ic_s_history, R.string.row_apps to R.drawable.rail_apps, R.string.row_consoles to R.drawable.ic_s_gamepad,
             R.string.units to R.drawable.ic_s_thermo, R.string.location to R.drawable.ic_s_place, R.string.automatic to R.drawable.ic_s_place,

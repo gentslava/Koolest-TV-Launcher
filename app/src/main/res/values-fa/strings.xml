@@ -341,4 +341,6 @@
     <string name="style_graphite">گرافیت مات</string>
     <string name="style_black">مشکی مینیمال</string>
     <string name="style_soft_light">روشن ملایم</string>
+    <string name="all_apps_visibility">برنامه‌های قابل نمایش در فهرست</string>
+    <string name="hide_from_all_apps">پنهان کردن از فهرست</string>
 </resources>

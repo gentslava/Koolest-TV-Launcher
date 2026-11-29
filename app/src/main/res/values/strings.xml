@@ -347,4 +347,6 @@
     <string name="style_graphite">Matte graphite</string>
     <string name="style_black">Black minimal</string>
     <string name="style_soft_light">Soft light</string>
+    <string name="all_apps_visibility">Visible in All apps</string>
+    <string name="hide_from_all_apps">Hide from All apps</string>
 </resources>

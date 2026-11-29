@@ -320,4 +320,6 @@
     <string name="style_graphite">Матовый графит</string>
     <string name="style_black">Чёрный минимализм</string>
     <string name="style_soft_light">Мягкий светлый</string>
+    <string name="all_apps_visibility">Приложения в общем списке</string>
+    <string name="hide_from_all_apps">Скрыть из списка</string>
 </resources>
