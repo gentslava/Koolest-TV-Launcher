@@ -303,7 +303,7 @@
     <string name="website">Сайт</string>
     <string name="source_code">Исходный код</string>
     <string name="license">Лицензия</string>
-    <string name="whats_new_notes">В разделе «Оформление» можно выбрать стиль главного экрана.</string>
+    <string name="whats_new_notes">Удерживайте OK в списке всех приложений, чтобы переместить или скрыть ярлык.</string>
     <string name="smooth_volume">Плавная регулировка громкости</string>
     <string name="smooth_volume_warning">Удерживание кнопок громкости меняет её плавно.\n\nКнопка Home будет открывать главный экран примерно через секунду. Действия пульта будут работать только на главном экране.\n\nОтключите эту настройку, чтобы вернуть мгновенный переход домой.</string>
     <string name="smooth_volume_turn_on">Включить</string>
@@ -322,4 +322,6 @@
     <string name="style_soft_light">Мягкий светлый</string>
     <string name="all_apps_visibility">Приложения в общем списке</string>
     <string name="hide_from_all_apps">Скрыть из списка</string>
+    <string name="sort_manual">Ручной порядок</string>
+    <string name="grid_move_hint">Стрелки — переместить · OK — сохранить · Назад — отменить</string>
 </resources>

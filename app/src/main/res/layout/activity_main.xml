@@ -393,15 +393,36 @@
                 android:textSize="30sp"
                 android:textStyle="bold" />
 
-            <!-- Sort, as an iOS segmented control on a glass track: Home order, A–Z, Most used, Recently used,
-                 Recently installed. -->
-            <LinearLayout
-                android:id="@+id/allAppsSort"
-                android:layout_width="wrap_content"
+            <FrameLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="24dp"
-                android:orientation="horizontal"
-                android:padding="4dp" />
+                android:layout_marginBottom="24dp">
+
+                <HorizontalScrollView
+                    android:id="@+id/allAppsSortScroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/allAppsSort"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:padding="4dp" />
+                </HorizontalScrollView>
+
+                <TextView
+                    android:id="@+id/allAppsMoveHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_vertical"
+                    android:text="@string/grid_move_hint"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <GridLayout
                 android:id="@+id/allAppsGrid"

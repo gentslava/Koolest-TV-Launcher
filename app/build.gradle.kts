@@ -13,8 +13,8 @@ android {
         applicationId = "dev.koolest.shield"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "2.7.0-shield.3"
+        versionCode = 20
+        versionName = "2.7.0-shield.4"
     }
 
     // Release key lives outside the repo; keystore.properties (git-ignored) points at it. Without that file

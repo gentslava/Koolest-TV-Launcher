@@ -342,4 +342,6 @@
     <string name="style_soft_light">Clair doux</string>
     <string name="all_apps_visibility">Applications visibles dans la liste</string>
     <string name="hide_from_all_apps">Masquer de la liste</string>
+    <string name="sort_manual">Ordre manuel</string>
+    <string name="grid_move_hint">Flèches pour déplacer · OK pour enregistrer · Retour pour annuler</string>
 </resources>

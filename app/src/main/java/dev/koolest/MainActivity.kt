@@ -309,6 +309,7 @@ class MainActivity : Activity() {
     private lateinit var allAppsGrid: GridLayout
     private var allAppsOpen = false
     private var allAppsFrom: View? = null
+    private var movingGridTile: View? = null
     private lateinit var wifi: ImageView
 
     private val packageReceiver = object : BroadcastReceiver() {
@@ -814,7 +815,7 @@ class MainActivity : Activity() {
             findViewById<View>(id).setBackgroundColor(if (appearance == AppearanceStyle.BLACK) Color.TRANSPARENT else (fg and 0xFFFFFF) or 0x33000000)
         }
         for (id in intArrayOf(R.id.clock, R.id.date, R.id.wxTemp, R.id.wxDesc, R.id.appsTitle, R.id.allAppsTitle,
-            R.id.shelfTitle, R.id.shelfMeta, R.id.shelfPlot, R.id.npTitle, R.id.npArtist, R.id.faDate)) {
+            R.id.allAppsMoveHint, R.id.shelfTitle, R.id.shelfMeta, R.id.shelfPlot, R.id.npTitle, R.id.npArtist, R.id.faDate)) {
             findViewById<TextView>(id).setTextColor(fg)
         }
         if (!dark) {
@@ -2259,6 +2260,7 @@ class MainActivity : Activity() {
         val confirm = e.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || e.keyCode == KeyEvent.KEYCODE_ENTER ||
             e.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
         remoteKey(e)?.let { return it }
+        if (!settingsOpen && movingGridTile != null && gridMoveKey(e, confirm)) return true
         // The remote's Menu button opens the same menu as holding OK.
         if (e.keyCode == KeyEvent.KEYCODE_MENU && !editing && !settingsOpen && currentFocus != null) {
             if (e.action == KeyEvent.ACTION_UP) currentFocus?.let { onHold(it) }
@@ -2646,6 +2648,7 @@ class MainActivity : Activity() {
             getString(R.string.unlock_to_edit) to { unlock { v.requestFocus(); gridMenu(v, pkg) } },
         ))
         holdMenu(v, listOfNotNull(
+            if (allAppsGrid.childCount <= 1) null else getString(R.string.move) to { startGridMove(v) },
             getString(R.string.hide_from_all_apps) to {
                 val at = allAppsGrid.indexOfChild(v)
                 prefs.edit().putStringSet(ALL_APPS_HIDDEN, hiddenGridApps() + pkg).apply()
@@ -2962,7 +2965,7 @@ class MainActivity : Activity() {
         val width = (resources.displayMetrics.widthPixels - dp(96) - gap * 4) / 5
         val hidden = hiddenGridApps()
         for (a in allAppsSorted().filterNot { it.pkg in hidden }) {
-            val t = appTile(a, width) // holding OK here pins it to the row (see onHold)
+            val t = appTile(a, width)
             allAppsGrid.addView(t, GridLayout.LayoutParams().apply {
                 this.width = width
                 height = GridLayout.LayoutParams.WRAP_CONTENT
@@ -2991,6 +2994,10 @@ class MainActivity : Activity() {
     private fun allSort() = prefs.getString("all_sort", "home")!!
 
     private fun allAppsSorted(): List<App> = when (allSort()) {
+        "manual" -> {
+            val order = prefs.getString("all_apps_order", "").orEmpty().split(',').withIndex().associate { it.value to it.index }
+            sortedApps().sortedBy { order[it.pkg] ?: Int.MAX_VALUE }
+        }
         "name" -> apps.sortedBy { it.label.lowercase() }
         "used" -> apps.sortedByDescending { prefs.getInt("n_" + it.pkg, 0) }
         "recent" -> apps.sortedByDescending { prefs.getLong("t_" + it.pkg, 0) }
@@ -3007,7 +3014,10 @@ class MainActivity : Activity() {
 
     private fun fillSorts(sort: LinearLayout) {
         sort.removeAllViews()
-        for ((key, name) in ALL_SORTS) sort.addView(sortPill(key, getString(name)), LinearLayout.LayoutParams(WRAP_CONTENT, dp(28)))
+        for ((key, name) in ALL_SORTS) {
+            if (key == "manual" && !prefs.contains("all_apps_order")) continue
+            sort.addView(sortPill(key, getString(name)), LinearLayout.LayoutParams(WRAP_CONTENT, dp(28)))
+        }
     }
 
     /**
@@ -3044,8 +3054,65 @@ class MainActivity : Activity() {
             }
         }
     }
+    private fun startGridMove(tile: View) {
+        movingGridTile = tile
+        tile.alpha = 0.72f
+        findViewById<View>(R.id.allAppsSortScroll).visibility = View.INVISIBLE
+        findViewById<View>(R.id.allAppsMoveHint).visibility = View.VISIBLE
+        tile.requestFocus()
+    }
+
+    private fun finishGridMove(save: Boolean) {
+        val tile = movingGridTile ?: return
+        val index = allAppsGrid.indexOfChild(tile)
+        movingGridTile = null
+        tile.alpha = 1f
+        findViewById<View>(R.id.allAppsMoveHint).visibility = View.GONE
+        findViewById<View>(R.id.allAppsSortScroll).visibility = View.VISIBLE
+        if (save) {
+            val order = kids(allAppsGrid).mapNotNull { it.tag as? String }
+            val hidden = hiddenGridApps()
+            prefs.edit().putString("all_apps_order", (order + allAppsSorted().map { it.pkg }.filter { it in hidden }).joinToString(","))
+                .putString("all_sort", "manual").apply()
+            fillSorts(findViewById(R.id.allAppsSort))
+        } else {
+            val tag = tile.tag
+            fillAllApps()
+            val restored = kids(allAppsGrid).indexOfFirst { it.tag == tag }
+            focusAllApps(if (restored >= 0) restored else index)
+        }
+    }
+
+    private fun gridMoveKey(e: KeyEvent, confirm: Boolean): Boolean {
+        val tile = movingGridTile ?: return false
+        if (confirm || e.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) finishGridMove(save = confirm)
+            return true
+        }
+        if (e.keyCode !in EDIT_KEYS) return e.keyCode == KeyEvent.KEYCODE_MENU
+        if (e.action != KeyEvent.ACTION_DOWN) return true
+        val old = allAppsGrid.indexOfChild(tile)
+        val cols = allAppsGrid.columnCount
+        if (old < 0 || cols <= 0) return true
+        val last = allAppsGrid.childCount - 1
+        val next = when (logical(e.keyCode)) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (old % cols > 0) old - 1 else old
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (old % cols < cols - 1) (old + 1).coerceAtMost(last) else old
+            KeyEvent.KEYCODE_DPAD_UP -> if (old >= cols) old - cols else old
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (old / cols < last / cols) (old + cols).coerceAtMost(last) else old
+            else -> old
+        }
+        if (next != old) {
+            allAppsGrid.removeViewAt(old)
+            allAppsGrid.addView(tile, next)
+            tile.requestFocus()
+        }
+        return true
+    }
+
     private fun closeAllApps() {
         if (!allAppsOpen) return
+        finishGridMove(save = false)
         allAppsOpen = false
         allApps.animate().cancel()
         val from = allAppsFrom
@@ -4644,7 +4711,8 @@ class MainActivity : Activity() {
         // The menu's apps to start with (any not installed are skipped), followed by the consoles (see railApps).
         const val DEFAULT_RAIL = "com.google.android.youtube.tv,com.netflix.ninja,com.amazon.amazonvideo.livingroom,com.spotify.tv.android,com.nama30.tv"
         val ALL_SORTS = linkedMapOf(
-            "home" to R.string.sort_home, "name" to R.string.sort_az, "used" to R.string.most_used, "recent" to R.string.sort_recent,
+            "home" to R.string.sort_home, "manual" to R.string.sort_manual, "name" to R.string.sort_az,
+            "used" to R.string.most_used, "recent" to R.string.sort_recent,
             "installed" to R.string.sort_installed,
         )
         const val TOGGLE_ON = "\u0000on" // row values drawn as a switch instead of text

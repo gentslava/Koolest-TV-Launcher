@@ -343,4 +343,6 @@
     <string name="style_soft_light">روشن ملایم</string>
     <string name="all_apps_visibility">برنامه‌های قابل نمایش در فهرست</string>
     <string name="hide_from_all_apps">پنهان کردن از فهرست</string>
+    <string name="sort_manual">ترتیب دستی</string>
+    <string name="grid_move_hint">جهت‌ها برای جابه‌جایی · تایید برای ذخیره · بازگشت برای لغو</string>
 </resources>
